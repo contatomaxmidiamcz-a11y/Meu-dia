@@ -37,7 +37,8 @@ Abra o endereço no celular ou no computador (e deixe carregar uma vez, com inte
 - Na primeira abertura a pessoa cria **usuário e senha** (mínimo 8 caracteres). Eles não são guardados: servem para derivar
   a chave (PBKDF2-SHA256, 600 mil iterações) que criptografa tudo com AES-GCM 256. O IndexedDB só contém dados cifrados.
 - **Não existe "esqueci a senha"**: sem servidor, ninguém recupera os dados. O caminho é o backup criptografado.
-- O app bloqueia sozinho após 15 min sem uso ou 5 min em segundo plano; há botão **Bloquear** e troca de usuário/senha em Ajustes.
+- Por padrão o login fica **mantido no aparelho** (opção "Manter conectado neste aparelho", desligável em Ajustes e na tela de entrada): a chave, que não pode ser exportada, fica no IndexedDB e o app abre sem pedir a senha. Com a opção desligada, o app bloqueia sozinho após 15 min sem uso ou 5 min em segundo plano. **Sair agora** apaga a chave guardada. Mantido o login, quem abrir o app nesse aparelho vê os dados: use só em aparelho seu, com bloqueio de tela.
+- Há botão de cadeado e troca de usuário/senha em Ajustes.
 - Tentativas erradas ficam mais lentas (freio na interface). A proteção real é a força da senha: prefira frases longas.
 - O backup JSON também sai criptografado e só abre com o usuário e a senha da época em que foi gerado.
 - A página usa Content-Security-Policy restritiva e nenhum serviço externo.

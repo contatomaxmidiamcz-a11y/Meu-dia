@@ -143,14 +143,30 @@ export function Ajustes() {
           Seus dados ficam salvos só neste navegador e neste aparelho, sem conta e sem servidor, e são criptografados com o
           seu usuário e a sua senha. Sem eles, ninguém consegue ler, nem com acesso ao aparelho.
         </p>
-        <p className="hint">O app bloqueia sozinho após 15 minutos sem uso ou 5 minutos em segundo plano.</p>
+        <p className="hint">
+          {auth.remembered
+            ? 'Conectado neste aparelho: o app abre direto, sem pedir a senha.'
+            : 'O app bloqueia sozinho após 15 minutos sem uso ou 5 minutos em segundo plano.'}
+        </p>
       </div>
 
       <div className="card">
         <h3>Acesso</h3>
+        <label className="check-row check-top">
+          <input
+            type="checkbox"
+            checked={auth.remembered}
+            onChange={(e) => void auth.setRemembered(e.target.checked)}
+          />
+          <span>Manter conectado neste aparelho</span>
+        </label>
+        <p className="hint">
+          Ligado, a chave de acesso fica guardada neste aparelho e qualquer pessoa que consiga abrir o app aqui vê seus
+          dados. Use só em aparelho seu, com bloqueio de tela. “Sair agora” apaga a chave guardada.
+        </p>
         <div className="btn-row">
           <button className="btn" onClick={auth.lock}>
-            Bloquear agora
+            {auth.remembered ? 'Sair agora' : 'Bloquear agora'}
           </button>
           {!changing && (
             <button className="btn" onClick={() => setChanging(true)}>

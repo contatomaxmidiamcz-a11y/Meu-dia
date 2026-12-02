@@ -3,6 +3,7 @@ import { AppData, EMPTY_DATA } from './types';
 import { ITER, Sealed, deriveKey, fromB64, open, randomBytes, seal, toB64 } from './crypto';
 
 const VAULT_KEY = 'vault';
+const REMEMBER_KEY = 'remember'; // chave não exportável guardada no aparelho ("manter conectado")
 const LEGACY_KEY = 'data'; // versão sem senha: dados em texto puro (migrados na primeira entrada)
 const CHECK_TEXT = 'meu-dia-ok';
 
@@ -117,5 +118,38 @@ export async function readVaultData(session: Session): Promise<AppData | null> {
 
 export async function wipeVault(): Promise<void> {
   currentSalt = '';
-  await kvDel(VAULT_KEY, LEGACY_KEY);
+  await kvDel(VAULT_KEY, LEGACY_KEY, REMEMBER_KEY);
+}
+
+/** "Manter conectado": guarda a chave (não exportável) no IndexedDB deste aparelho. */
+export async function rememberSession(session: Session): Promise<void> {
+  await kvSet(REMEMBER_KEY, { key: session.key, salt: session.salt, iter: session.iter, check: session.check });
+}
+
+export async function forgetSession(): Promise<void> {
+  await kvDel(REMEMBER_KEY);
+}
+
+export async function isRemembered(): Promise<boolean> {
+  return (await kvGet(REMEMBER_KEY)) !== undefined;
+}
+
+/** Tenta abrir o cofre com a chave guardada. Se não servir mais (ex.: senha trocada), esquece. */
+export async function restoreSession(): Promise<{ session: Session; data: AppData } | null> {
+  try {
+    const saved = await kvGet<Session>(REMEMBER_KEY);
+    const rec = await kvGet<VaultRecord>(VAULT_KEY);
+    if (!saved || !rec || saved.salt !== rec.salt || !(saved.key instanceof CryptoKey)) {
+      if (saved) await forgetSession();
+      return null;
+    }
+    if ((await open(saved.key, rec.check)) !== CHECK_TEXT) throw new BadCredentials();
+    const data = normalize(JSON.parse(await open(saved.key, rec.data)));
+    const session: Session = { key: saved.key, salt: rec.salt, iter: rec.iter, check: rec.check };
+    currentSalt = session.salt;
+    return { session, data };
+  } catch {
+    await forgetSession().catch(() => undefined);
+    return null;
+  }
 }

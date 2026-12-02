@@ -1,6 +1,17 @@
 import { FormEvent, ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppData, EMPTY_DATA } from './types';
-import { BadCredentials, Session, createVault, rekeyVault, unlockVault, vaultState, wipeVault } from './vault';
+import {
+  BadCredentials,
+  Session,
+  createVault,
+  forgetSession,
+  rekeyVault,
+  rememberSession,
+  restoreSession,
+  unlockVault,
+  vaultState,
+  wipeVault
+} from './vault';
 import { MIN_PASSWORD, checkNewCredentials, clearFailures, lockedSeconds, registerFailure } from './auth';
 import { StoreProvider } from './store';
 import { UIProvider } from './ui';
@@ -11,6 +22,8 @@ const IDLE_LOCK_MS = 15 * 60_000; // ou 15 min sem tocar em nada
 interface AuthApi {
   lock(): void;
   session: Session;
+  remembered: boolean;
+  setRemembered(on: boolean): Promise<void>;
   changeCredentials(curUser: string, curPass: string, newUser: string, newPass: string, data: AppData): Promise<void>;
 }
 const Ctx = createContext<AuthApi | null>(null);
@@ -25,7 +38,7 @@ type Phase =
   | { k: 'error'; msg: string }
   | { k: 'setup'; legacy?: AppData }
   | { k: 'login'; notice?: string }
-  | { k: 'open'; session: Session; initial: AppData };
+  | { k: 'open'; session: Session; initial: AppData; remembered: boolean };
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>({ k: 'loading' });
@@ -33,6 +46,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const refresh = useCallback(async (notice?: string) => {
     try {
       const st = await vaultState();
+      if (st.exists && !notice) {
+        const restored = await restoreSession();
+        if (restored) {
+          setPhase({ k: 'open', session: restored.session, initial: restored.data, remembered: true });
+          return;
+        }
+      }
       setPhase(st.exists ? { k: 'login', notice } : { k: 'setup', legacy: st.legacy });
     } catch {
       setPhase({
@@ -46,14 +66,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  // Sair/bloquear: esquece também a chave guardada, então a próxima abertura pede a senha.
   const lock = useCallback(() => {
+    void forgetSession().catch(() => undefined);
     setPhase({ k: 'login' });
   }, []);
 
   // Bloqueio automático.
   const open = phase.k === 'open';
+  const keepOn = phase.k === 'open' && phase.remembered;
   useEffect(() => {
-    if (!open) return;
+    if (!open || keepOn) return; // conectado de propósito: sem bloqueio automático
     let last = Date.now();
     let hiddenAt = 0;
     const touch = () => {
@@ -75,16 +98,27 @@ export function AuthGate({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', vis);
       clearInterval(id);
     };
-  }, [open, lock]);
+  }, [open, keepOn, lock]);
 
   const api = useMemo<AuthApi | null>(() => {
     if (phase.k !== 'open') return null;
     return {
       lock,
       session: phase.session,
+      remembered: phase.remembered,
+      async setRemembered(on) {
+        setPhase((p) => (p.k === 'open' ? { ...p, remembered: on } : p)); // resposta imediata na tela
+        try {
+          if (on) await rememberSession(phase.session);
+          else await forgetSession();
+        } catch {
+          setPhase((p) => (p.k === 'open' ? { ...p, remembered: !on } : p));
+        }
+      },
       async changeCredentials(curUser, curPass, newUser, newPass, data) {
         await unlockVault(curUser, curPass); // confirma quem está pedindo (lança BadCredentials)
         const session = await rekeyVault(newUser, newPass, data);
+        if (phase.remembered) await rememberSession(session); // mantém conectado com a chave nova
         setPhase((p) => (p.k === 'open' ? { ...p, session } : p));
       }
     };
@@ -113,11 +147,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return (
       <Setup
         legacy={phase.legacy}
-        onCreate={async (user, pass) => {
+        onCreate={async (user, pass, remember) => {
           const initial = phase.legacy ?? EMPTY_DATA;
           const session = await createVault(user, pass, initial);
+          if (remember) await rememberSession(session).catch(() => undefined);
           clearFailures();
-          setPhase({ k: 'open', session, initial });
+          setPhase({ k: 'open', session, initial, remembered: remember });
         }}
       />
     );
@@ -126,10 +161,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return (
       <Login
         notice={phase.notice}
-        onLogin={async (user, pass) => {
+        onLogin={async (user, pass, remember) => {
           const { session, data } = await unlockVault(user, pass);
+          if (remember) await rememberSession(session).catch(() => undefined);
           clearFailures();
-          setPhase({ k: 'open', session, initial: data });
+          setPhase({ k: 'open', session, initial: data, remembered: remember });
         }}
         onWipe={async () => {
           await wipeVault();
@@ -181,12 +217,13 @@ function PasswordField({
 }
 export { PasswordField };
 
-function Setup({ onCreate, legacy }: { onCreate: (user: string, pass: string) => Promise<void>; legacy?: AppData }) {
+function Setup({ onCreate, legacy }: { onCreate: (user: string, pass: string, remember: boolean) => Promise<void>; legacy?: AppData }) {
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
   const [confirm, setConfirm] = useState('');
   const [show, setShow] = useState(false);
   const [ack, setAck] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -200,7 +237,7 @@ function Setup({ onCreate, legacy }: { onCreate: (user: string, pass: string) =>
     setErr('');
     setBusy(true);
     try {
-      await onCreate(user, pass);
+      await onCreate(user, pass, remember);
     } catch {
       setErr('Não foi possível criar o acesso neste navegador.');
       setBusy(false);
@@ -232,6 +269,10 @@ function Setup({ onCreate, legacy }: { onCreate: (user: string, pass: string) =>
           <span>Mostrar senha</span>
         </label>
         <label className="check-row check-top">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          <span>Manter conectado neste aparelho (não pede a senha de novo)</span>
+        </label>
+        <label className="check-row check-top">
           <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
           <span>Entendi que, se eu esquecer usuário ou senha, ninguém consegue recuperar os dados. Só o backup salva.</span>
         </label>
@@ -253,13 +294,14 @@ function Login({
   onWipe,
   notice
 }: {
-  onLogin: (user: string, pass: string) => Promise<void>;
+  onLogin: (user: string, pass: string, remember: boolean) => Promise<void>;
   onWipe: () => Promise<void>;
   notice?: string;
 }) {
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
   const [show, setShow] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [wait, setWait] = useState(lockedSeconds());
@@ -282,7 +324,7 @@ function Login({
     setErr('');
     setBusy(true);
     try {
-      await onLogin(user, pass);
+      await onLogin(user, pass, remember);
     } catch (e2) {
       if (e2 instanceof BadCredentials) {
         registerFailure();
@@ -329,6 +371,10 @@ function Login({
         <label className="check-row">
           <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
           <span>Mostrar senha</span>
+        </label>
+        <label className="check-row check-top">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          <span>Manter conectado neste aparelho</span>
         </label>
         {err && (
           <p className="field-error" role="alert">
